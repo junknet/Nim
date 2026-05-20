@@ -75,6 +75,15 @@ proc extractDocComment(g: ModuleGraph; s: PSym): string =
   else:
     result = ""
 
+proc suggestionName(s: Suggest): string =
+  if s.isNil:
+    return ""
+  if not s.name.isNil:
+    return s.name[]
+  if s.qualifiedPath.len > 0:
+    return s.qualifiedPath[^1]
+  ""
+
 proc cmpSuggestions(a, b: Suggest): int =
   template cf(field) {.dirty.} =
     result = b.field.int - a.field.int
@@ -89,7 +98,7 @@ proc cmpSuggestions(a, b: Suggest): int =
   cf globalUsages
   # if all is equal, sort alphabetically for deterministic output,
   # independent of hashing order:
-  result = cmp(a.name[], b.name[])
+  result = cmp(a.suggestionName, b.suggestionName)
 
 proc scanForTrailingAsterisk(line: string, start: int): int =
   result = 0
@@ -262,14 +271,14 @@ proc `$`*(suggest: Suggest): string =
       result.add(sep)
       when defined(nimsuggest) and not defined(noDocgen) and not defined(leanCompiler):
         result.add(suggest.doc.escape)
-      if suggest.version == 0 or suggest.version == 3:
+      if suggest.version in {0, 3, 4}:
         result.add(sep)
         result.add($suggest.quality)
         if suggest.section == ideSug:
           result.add(sep)
           result.add($suggest.prefix)
 
-    if (suggest.version == 3 and suggest.section in {ideOutline, ideExpand}):
+    if (suggest.version >= 3 and suggest.section in {ideOutline, ideExpand}):
       result.add(sep)
       result.add($suggest.endLine)
       result.add(sep)
@@ -833,7 +842,6 @@ proc suggestModuleNames(c: PContext, n: PNode) =
     var suggest = Suggest(
       section: ideSug,
       qualifiedPath: @[path],
-      name: addr path,
       filePath: path,
       line: n.info.line.int,
       column: n.info.col.int,
@@ -844,6 +852,7 @@ proc suggestModuleNames(c: PContext, n: PNode) =
              else: PrefixMatch.None,
       symkind: byte skModule
     )
+    suggest.name = addr suggest.qualifiedPath[0]
     suggestions.add(suggest)
 
   let importCtx = extractImportContextFromAst(n, c.config.m.trackPos.col)
