@@ -9,9 +9,6 @@
 
 import compiler/renderer
 import compiler/types
-import compiler/trees
-import compiler/wordrecg
-import compiler/sempass2
 import strformat
 import algorithm
 import tables
@@ -66,9 +63,9 @@ Options:
   --debug                 enable debug output
   --log                   enable verbose logging to nimsuggest.log file
   --v1                    use version 1 of the protocol; for backwards compatibility
-  --v2                    use version 2(default) of the protocol
+  --v2                    use version 2 of the legacy protocol
   --v3                    use version 3 of the protocol
-  --v4                    use version 4 of the protocol
+  --v4                    use version 4 of the protocol (default)
   --info:X                information
     --info:nimVer           return the Nim compiler version that nimsuggest uses internally
     --info:protocolVer      return the newest protocol version that is supported
@@ -118,9 +115,19 @@ proc sugResultHook(s: Suggest) =
   results.send(s)
 
 proc errorHook(conf: ConfigRef; info: TLineInfo; msg: string; sev: Severity) =
+  if sev == Severity.Hint and info == unknownLineInfo:
+    return
   results.send(Suggest(section: ideChk, filePath: toFullPath(conf, info),
     line: toLinenumber(info), column: toColumn(info), doc: msg,
     forth: $sev))
+
+proc cacheDiagnostic(graph: ModuleGraph; conf: ConfigRef; info: TLineInfo;
+                     msg: string; sev: Severity) =
+  if sev == Severity.Hint and info == unknownLineInfo:
+    return
+  let suggest = Suggest(section: ideChk, filePath: toFullPath(conf, info),
+    line: toLinenumber(info), column: toColumn(info), doc: msg, forth: $sev)
+  graph.suggestErrors.mgetOrPut(info.fileIndex, @[]).add suggest
 
 proc myLog(s: string) =
   if gLogging: log(s)
@@ -639,14 +646,7 @@ proc mainCommand(graph: ModuleGraph) =
 
   if graph.config.suggestVersion >= 3:
     graph.config.structuredErrorHook = proc (conf: ConfigRef; info: TLineInfo; msg: string; sev: Severity) =
-      let suggest = Suggest(section: ideChk, filePath: toFullPath(conf, info),
-        line: toLinenumber(info), column: toColumn(info), doc: msg, forth: $sev)
-      graph.suggestErrors.mgetOrPut(info.fileIndex, @[]).add suggest
-
-  # compile the project before showing any input so that we already
-  # can answer questions right away:
-  benchmark "Initial compilation":
-    compileProject(graph)
+      graph.cacheDiagnostic(conf, info, msg, sev)
 
   open(requests)
   open(results)
@@ -761,6 +761,7 @@ proc handleCmdLine(cache: IdentCache; conf: ConfigRef) =
     processCmdLine: processCmdLine
   )
   self.initDefinesProg(conf, "nimsuggest")
+  conf.suggestVersion = HighestSuggestProtocolVersion
 
   if paramCount() == 0:
     stdout.writeLine(Usage)
@@ -799,12 +800,10 @@ proc recompilePartially(graph: ModuleGraph, projectFileIdx = InvalidFileIdx) =
   try:
     benchmark "Recompilation":
       graph.compileProject(projectFileIdx)
+  except ESuggestDone:
+    discard
   except Exception as e:
     myLog fmt "Failed to recompile partially with the following error:\n {e.msg} \n\n {e.getStackTrace()}"
-    try:
-      graph.recompileFullProject()
-    except Exception as e:
-      myLog fmt "Failed clean recompilation:\n {e.msg} \n\n {e.getStackTrace()}"
 
 func deduplicateSymInfoPair[SymInfoPair](xs: seq[SymInfoPair]): seq[SymInfoPair] =
   # xs contains duplicate items and we want to filter them by range because the
@@ -901,6 +900,12 @@ proc markDirtyIfNeeded(graph: ModuleGraph, file: string, originalFileIdx: FileIn
     graph.markClientsDirty originalFileIdx
   else:
     myLog fmt "No changes in file {file} compared to last compilation"
+
+proc needsFileCompilation(graph: ModuleGraph, fileIdx: FileIndex): bool =
+  graph.getModule(fileIdx).isNil or graph.needsCompilation(fileIdx)
+
+proc needsProjectCompilation(graph: ModuleGraph): bool =
+  graph.getModule(graph.config.projectMainIdx).isNil or graph.needsCompilation()
 
 proc suggestResult(graph: ModuleGraph, sym: PSym, info: TLineInfo,
                    defaultSection = ideNone, endLine: uint16 = 0, endCol = 0) =
@@ -1069,18 +1074,18 @@ proc executeNoHooksV3(cmd: IdeCmd, file: AbsoluteFile, dirtyfile: AbsoluteFile, 
   conf.writelnHook = proc (s: string) = discard
   conf.structuredErrorHook = proc (conf: ConfigRef; info: TLineInfo;
                                    msg: string; sev: Severity) =
-    let suggest = Suggest(section: ideChk, filePath: toFullPath(conf, info),
-      line: toLinenumber(info), column: toColumn(info), doc: msg, forth: $sev)
-    graph.suggestErrors.mgetOrPut(info.fileIndex, @[]).add suggest
+    graph.cacheDiagnostic(conf, info, msg, sev)
 
   conf.ideCmd = cmd
 
   myLog fmt "cmd: {cmd}, file: {file}[{line}:{col}], dirtyFile: {dirtyfile}, tag: {tag}"
 
   var fileIndex: FileIndex = default(FileIndex)
+  var fileWasLoaded = false
 
   if not (cmd in {ideRecompile, ideGlobalSymbols}):
     fileIndex = fileInfoIdx(conf, file)
+    fileWasLoaded = not graph.getModule(fileIndex).isNil
     msgs.setDirtyFile(
       conf,
       fileIndex,
@@ -1090,7 +1095,7 @@ proc executeNoHooksV3(cmd: IdeCmd, file: AbsoluteFile, dirtyfile: AbsoluteFile, 
       graph.markDirtyIfNeeded(dirtyFile.string, fileInfoIdx(conf, file))
 
   # these commands require fully compiled project
-  if cmd in {ideUse, ideDus, ideGlobalSymbols, ideChk, ideInlayHints} and graph.needsCompilation():
+  if cmd in {ideUse, ideDus, ideGlobalSymbols, ideChk, ideInlayHints} and graph.needsProjectCompilation():
     graph.recompilePartially()
     # when doing incremental build for the project root we should make sure that
     # everything is unmarked as no longer beeing dirty in case there is no
@@ -1100,11 +1105,13 @@ proc executeNoHooksV3(cmd: IdeCmd, file: AbsoluteFile, dirtyfile: AbsoluteFile, 
 
   # these commands require partially compiled project
   elif cmd in {ideSug, ideCon, ideOutline, ideHighlight, ideDef, ideChkFile, ideType, ideDeclaration, ideExpand} and
-       (graph.needsCompilation(fileIndex) or cmd in {ideSug, ideCon}):
+       (graph.needsFileCompilation(fileIndex) or cmd in {ideSug, ideCon}):
     # for ideSug use v2 implementation
     if cmd in {ideSug, ideCon}:
       conf.m.trackPos = newLineInfo(fileIndex, line, col)
       conf.m.trackPosAttached = false
+      if graph.getModule(fileIndex).isNil:
+        graph.recompilePartially(fileIndex)
     else:
       conf.m.trackPos = default(TLineInfo)
       graph.recompilePartially(fileIndex)
@@ -1150,10 +1157,12 @@ proc executeNoHooksV3(cmd: IdeCmd, file: AbsoluteFile, dirtyfile: AbsoluteFile, 
   of ideSug, ideCon:
     # ideSug/ideCon performs partial build of the file, thus mark it dirty for the
     # future calls.
-    graph.markDirtyIfNeeded(file.string, fileIndex)
-    graph.recompilePartially(fileIndex)
+    if fileWasLoaded:
+      graph.markDirtyIfNeeded(file.string, fileIndex)
+      graph.recompilePartially(fileIndex)
     let m = graph.getModule fileIndex
-    incl m, sfDirty
+    if not m.isNil:
+      incl m, sfDirty
   of ideOutline:
     let n = parseFile(fileIndex, graph.cache, graph.config)
     graph.iterateOutlineNodes(n, graph.fileSymbols(fileIndex).deduplicateSymInfoPair(false))
@@ -1299,7 +1308,9 @@ when isMainModule:
   handleCmdLine(newIdentCache(), newConfigRef())
 else:
   export Suggest
+  export SuggestInlayHint
   export IdeCmd
+  export PrefixMatch
   export AbsoluteFile
   type NimSuggest* = ref object
     graph: ModuleGraph
@@ -1329,13 +1340,8 @@ else:
       conf.writelnHook = myLog
       conf.structuredErrorHook = nil
 
-      # compile the project before showing any input so that we already
-      # can answer questions right away:
-      compileProject(graph)
-
-
     proc mockCmdLine(pass: TCmdLinePass, cmd: string; conf: ConfigRef) =
-      conf.suggestVersion = 0
+      conf.suggestVersion = HighestSuggestProtocolVersion
       let a = unixToNativePath(project)
       if dirExists(a) and not fileExists(a.addFileExt("nim")):
         conf.projectName = findProjectNimFile(conf, a)

@@ -77,6 +77,11 @@ proc processTopLevelStmt(graph: ModuleGraph, n: PNode, a: var TPassContextArray)
   for i in 0..<graph.passes.len:
     if not isNil(graph.passes[i].process):
       m = graph.passes[i].process(a[i], m)
+      when defined(nimsuggest):
+        if graph.config.cmd == cmdIdeTools and
+            graph.passes[i].isFrontend and
+            PContext(a[i]).suggestionsMade:
+          suggestQuit()
       if isNil(m): return false
   result = true
 
