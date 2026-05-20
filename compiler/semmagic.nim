@@ -325,6 +325,12 @@ proc opBindSym(c: PContext, scope: PScope, n: PNode, isMixin: int, info: PNode):
   if isMixin < 0 or isMixin > high(TSymChoiceRule).int:
     return localErrorNode(c, n, info.info, errConstExprExpected)
 
+  let traceOn = vmtrace.isOn()
+  var inputFp = ""
+  var scopeFp = ""
+  if traceOn:
+    inputFp = nodeFingerprint(n)
+    scopeFp = scopeFingerprint(scope)
   let id = if n.kind == nkIdent: n
     else: newIdentNode(getIdent(c.cache, n.strVal), info.info)
 
@@ -339,6 +345,8 @@ proc opBindSym(c: PContext, scope: PScope, n: PNode, isMixin: int, info: PNode):
     errorUndeclaredIdentifier(c, info.info, if n.kind == nkIdent: n.ident.s
       else: n.strVal)
   c.currentScope = tmpScope
+  if traceOn:
+    vmtrace.emit(vtBindSym, inputFp, scopeFp, nodeFingerprint(result))
 
 proc semDynamicBindSym(c: PContext, n: PNode): PNode =
   # inside regular code, bindSym resolves to the sym-choice

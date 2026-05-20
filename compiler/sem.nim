@@ -14,7 +14,7 @@ import
   wordrecg, ropes, msgs, idents, renderer, types, platform,
   magicsys, nversion, nimsets, semfold, modulepaths, importer,
   procfind, lookups, pragmas, semdata, semtypinst, sigmatch,
-  transf, vmdef, vm, aliases, cgmeth, lambdalifting,
+  transf, vmdef, vm, vmtrace, aliases, cgmeth, lambdalifting,
   evaltempl, patterns, parampatterns, sempass2, linter, semmacrosanity,
   lowerings, plugins/active, lineinfos, int128,
   isolation_check, typeallowed, modulegraphs, enumtostr, concepts, astmsgs,
@@ -558,7 +558,19 @@ proc semMacroExpr(c: PContext, n, nOrig: PNode, sym: PSym,
 
   #if c.evalContext == nil:
   #  c.evalContext = c.createEvalContext(emStatic)
-  result = evalMacroCall(c.module, c.idgen, c.graph, c.templInstCounter, n, nOrig, sym)
+  var traceArgFp = ""
+  var traceExpId = 0
+  if vmtrace.isOn():
+    traceArgFp = "argc=" & $max(n.safeLen - 1, 0)
+    for i in 1 ..< n.safeLen:
+      traceArgFp.add "|"
+      traceArgFp.add nodeFingerprint(n[i])
+    traceExpId = vmtrace.beginExpansion(symFingerprint(sym), traceArgFp, nOrig.info)
+  try:
+    result = evalMacroCall(c.module, c.idgen, c.graph, c.templInstCounter, n, nOrig, sym)
+  finally:
+    if traceExpId != 0:
+      vmtrace.endExpansion(traceExpId)
   if efNoSemCheck notin flags:
     result = semAfterMacroCall(c, n, result, sym, flags, expectedType)
   if c.config.macrosToExpand.hasKey(sym.name.s):

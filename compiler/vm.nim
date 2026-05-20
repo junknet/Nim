@@ -16,7 +16,7 @@ import
   msgs, vmdef, vmgen, nimsets, types,
   parser, vmdeps, idents, trees, renderer, options, transf,
   gorgeimpl, lineinfos, btrees, macrocacheimpl,
-  modulegraphs, sighashes, int128, vmprofiler
+  modulegraphs, sighashes, int128, vmprofiler, vmtrace
 
 when defined(nimPreviewSlimSystem):
   import std/formatfloat
@@ -1310,6 +1310,9 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
       var a = regs[rb].node
       if a.kind == nkVarTy: a = a[0]
       if a.kind == nkSym:
+        if vmtrace.isOn():
+          vmtrace.emit(vtGetImpl, symFingerprint(a.sym),
+                       if a.sym.ast.isNil: "<nil>" else: $a.sym.ast.kind & "/" & $a.sym.ast.safeLen)
         regs[ra].node = if a.sym.ast.isNil: newNode(nkNilLit)
                         else: copyTree(a.sym.ast)
         regs[ra].node.flags.incl nfIsRef
@@ -1319,6 +1322,9 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
       decodeB(rkNode)
       let a = regs[rb].node
       if a.kind == nkSym:
+        if vmtrace.isOn():
+          vmtrace.emit(vtGetImplTransf, symFingerprint(a.sym),
+                       if a.sym.ast.isNil: "<nil>" else: $a.sym.ast.kind & "/" & $a.sym.ast.safeLen)
         regs[ra].node =
           if a.sym.ast.isNil:
             newNode(nkNilLit)
@@ -1758,6 +1764,10 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
       decodeBx(rkNode)
       regs[ra].node = copyTree(c.constants[rbx])
       regs[ra].node.flags.incl nfIsRef
+      if vmtrace.isOn():
+        let resolved = regs[ra].node
+        vmtrace.emit(vtBindSym, nodeFingerprint(c.constants[rbx]),
+                     "<static>", nodeFingerprint(resolved))
     of opcNDynBindSym:
       # experimental bindSym
       let
@@ -1863,6 +1873,9 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
     of opcNGetType:
       let rb = instr.regB
       let rc = instr.regC
+      if vmtrace.isOn():
+        let arg = if regs[rb].kind == rkNode: nodeFingerprint(regs[rb].node) else: $regs[rb].kind
+        vmtrace.emit(vtGetType, "mode=" & $rc, arg)
       case rc
       of 0:
         # getType opcode:
@@ -1955,8 +1968,11 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
     of opcSlurp:
       decodeB(rkNode)
       createStr regs[ra]
-      regs[ra].node.strVal = opSlurp(regs[rb].node.strVal, c.debug[pc],
+      let slurpPath = regs[rb].node.strVal
+      regs[ra].node.strVal = opSlurp(slurpPath, c.debug[pc],
                                      c.module, c.config)
+      if vmtrace.isOn():
+        vmtrace.emit(vtSlurp, slurpPath, "", $regs[ra].node.strVal.len)
     of opcGorge:
       decodeBC(rkNode)
       inc pc
@@ -1965,11 +1981,16 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
       if defined(nimsuggest) or c.config.cmd == cmdCheck:
         discard "don't run staticExec for 'nim suggest'"
         regs[ra].node.strVal = ""
+        if vmtrace.isOn():
+          vmtrace.emit(vtGorge, regs[rb].node.strVal, regs[rc].node.strVal, "skipped")
       else:
         when defined(nimcore):
           regs[ra].node.strVal = opGorge(regs[rb].node.strVal,
                                         regs[rc].node.strVal, regs[rd].node.strVal,
                                         c.debug[pc], c.config)[0]
+          if vmtrace.isOn():
+            vmtrace.emit(vtGorge, regs[rb].node.strVal, regs[rc].node.strVal,
+                         $regs[ra].node.strVal.len)
         else:
           regs[ra].node.strVal = ""
           globalError(c.config, c.debug[pc], "VM is not built with 'gorge' support")
@@ -2238,6 +2259,8 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
       let v = getOrDefault(g.cacheCounters, destKey)
       g.cacheCounters[destKey] = v+by
       recordInc(c, c.debug[pc], destKey, by)
+      if vmtrace.isOn():
+        vmtrace.emit(vtCacheInc, destKey, $by, $(v+by))
     of opcNcsAdd:
       let g = c.graph
       declBC()
@@ -2248,6 +2271,9 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
       else:
         g.cacheSeqs[destKey].add val
       recordAdd(c, c.debug[pc], destKey, val)
+      if vmtrace.isOn():
+        vmtrace.emit(vtCacheSeqAdd, destKey, nodeFingerprint(val),
+                     $g.cacheSeqs[destKey].len)
     of opcNcsIncl:
       let g = c.graph
       declBC()
@@ -2262,6 +2288,9 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
               break search
           g.cacheSeqs[destKey].add val
       recordIncl(c, c.debug[pc], destKey, val)
+      if vmtrace.isOn():
+        vmtrace.emit(vtCacheSeqAdd, destKey, nodeFingerprint(val),
+                     $g.cacheSeqs[destKey].len)
     of opcNcsLen:
       let g = c.graph
       decodeB(rkInt)
@@ -2287,6 +2316,8 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
       if not contains(g.cacheTables[destKey], key):
         g.cacheTables[destKey].add(key, val)
         recordPut(c, c.debug[pc], destKey, key, val)
+        if vmtrace.isOn():
+          vmtrace.emit(vtCacheTabPut, destKey & "/" & key, nodeFingerprint(val))
       else:
         stackTrace(c, tos, pc, "key already exists: " & key)
     of opcNctLen:
@@ -2303,6 +2334,9 @@ proc rawExecute(c: PCtx, start: int, tos: PStackFrame): TFullReg =
       if contains(g.cacheTables, destKey):
         if contains(g.cacheTables[destKey], key):
           regs[ra].node = getOrDefault(g.cacheTables[destKey], key)
+          if vmtrace.isOn():
+            vmtrace.emit(vtCacheRead, destKey & "/" & key,
+                         nodeFingerprint(regs[ra].node))
         else:
           stackTrace(c, tos, pc, "key does not exist: " & key)
       else:
