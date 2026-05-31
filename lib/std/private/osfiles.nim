@@ -329,7 +329,13 @@ when not declared(ENOENT) and not defined(windows):
     else:
       const ENOENT = cint(-2147459069)
   else:
-    var ENOENT {.importc, header: "<errno.h>".}: cint
+    when defined(nimony):
+      import std/ffi/posix_capi
+      const ENOENT = posix_ENOENT.cint
+      template errno(): cint = posix_errno_get()
+      template `errno=`(v: cint) = posix_errno_set(v)
+    else:
+      var ENOENT {.importc, header: "<errno.h>".}: cint
 
 when defined(windows) and not weirdTarget:
   template deleteFile(file: untyped): untyped  = deleteFileW(file)

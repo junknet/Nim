@@ -1323,9 +1323,8 @@ proc rawGetTok*(L: var Lexer, tok: var Token) =
         tok.tokType = tkSymbol
         tok.ident = L.cache.getIdent("_")
       else:
-        tok.literal = $c
-        tok.tokType = tkInvalid
-        lexMessage(L, errGenerated, "invalid token: " & c & " (\\" & $(ord(c)) & ')')
+        dec(L.bufpos)
+        getSymbol(L, tok)
     of '\"':
       # check for generalized raw string literal:
       let mode = if L.bufpos > 0 and L.buf[L.bufpos-1] in SymChars: generalized else: normal

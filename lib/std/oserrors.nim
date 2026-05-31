@@ -19,7 +19,12 @@ when not defined(nimscript):
     when defined(nimPreviewSlimSystem):
       import std/widestrs
   else:
-    var errno {.importc, header: "<errno.h>".}: cint
+    when defined(nimony):
+      import std/ffi/posix_capi
+      template errno(): cint = posix_errno_get()
+      template `errno=`(v: cint) = posix_errno_set(v)
+    else:
+      var errno {.importc, header: "<errno.h>".}: cint
 
     proc c_strerror(errnum: cint): cstring {.
       importc: "strerror", header: "<string.h>".}

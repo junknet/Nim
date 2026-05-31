@@ -311,7 +311,12 @@ else:
   elif defined(haiku):
     const EILSEQ = -2147454938.cint
 
-  var errno {.importc, header: "<errno.h>".}: cint
+  when defined(nimony):
+    import std/ffi/posix_capi
+    template errno(): cint = posix_errno_get()
+    template `errno=`(v: cint) = posix_errno_set(v)
+  else:
+    var errno {.importc, header: "<errno.h>".}: cint
 
   when defined(bsd):
     {.pragma: importIconv, cdecl, header: "<iconv.h>".}

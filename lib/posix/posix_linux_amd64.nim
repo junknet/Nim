@@ -563,8 +563,14 @@ type
     events*: cshort  ## The input event flags (see below).
     revents*: cshort ## The output event flags (see below).
 
+when defined(nimony):
+  import std/ffi/posix_capi
+  template errno*(): cint = posix_errno_get()
+  template `errno=`*(v: cint) = posix_errno_set(v)
+else:
+  var errno* {.importc, header: "<errno.h>".}: cint ## error variable
+
 var
-  errno* {.importc, header: "<errno.h>".}: cint ## error variable
   h_errno* {.importc, header: "<netdb.h>".}: cint
   daylight* {.importc, header: "<time.h>".}: cint
   timezone* {.importc, header: "<time.h>".}: clong

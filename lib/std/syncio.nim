@@ -166,9 +166,15 @@ proc raiseEOF() {.noinline, noreturn.} =
 proc strerror(errnum: cint): cstring {.importc, header: "<string.h>".}
 
 when not defined(nimscript):
-  var
-    errno {.importc, header: "<errno.h>".}: cint ## error variable
-    EINTR {.importc: "EINTR", header: "<errno.h>".}: cint
+  when defined(nimony):
+    import std/ffi/posix_capi
+    template errno(): cint = posix_errno_get()
+    template `errno=`(v: cint) = posix_errno_set(v)
+    const EINTR = posix_EINTR.cint
+  else:
+    var
+      errno {.importc, header: "<errno.h>".}: cint ## error variable
+      EINTR {.importc: "EINTR", header: "<errno.h>".}: cint
 
 proc checkErr(f: File) =
   when not defined(nimscript):
